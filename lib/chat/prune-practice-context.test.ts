@@ -80,7 +80,7 @@ describe("prunePracticeContext", () => {
     expect(pruned.map((m) => m.id)).toEqual(["u3", "a5", "a6", "a7", "u4"]);
   });
 
-  it("does not prune while awaiting the next sentence after eval", () => {
+  it("keeps the evaluated round for translation follow-ups that are not Weiter", () => {
     const messages = [
       textMessage("u1", "user", "sentence"),
       toolMessage("a1", "sample_vocabulary"),
@@ -88,11 +88,115 @@ describe("prunePracticeContext", () => {
       textMessage("u2", "user", "translation"),
       toolMessage("a3", "record_practice_evaluation"),
       textMessage("a4", "assistant", "ok"),
-      textMessage("u3", "user", "next please"),
+      textMessage("u3", "user", "warum war das falsch?"),
     ];
 
     const pruned = prunePracticeContext(messages);
     expect(pruned.map((m) => m.id)).toEqual(["u1", "a1", "a2", "u2", "a3", "a4", "u3"]);
+  });
+
+  it("keeps original batch sentences while leftover translations are answered", () => {
+    const originalBatch =
+      "1. **Satz A**\n2. **Satz B**\n3. **Satz C**\n4. **Satz D**\n5. **Satz E**";
+    const leftoverBatch = "1. **Satz C**\n2. **Satz D**\n3. **Satz E**";
+    const messages = [
+      textMessage("u1", "user", "5 Sätze bitte"),
+      toolMessage("a1", "sample_vocabulary"),
+      textMessage("a2", "assistant", originalBatch),
+      textMessage("u2", "user", "1. A\n2. B"),
+      toolMessage("a3", "record_practice_evaluation"),
+      textMessage("a4", "assistant", leftoverBatch),
+      textMessage("u3", "user", "1. C\n2. D\n3. E"),
+    ];
+
+    const pruned = prunePracticeContext(messages);
+    expect(pruned.map((m) => m.id)).toEqual(["u1", "a1", "a2", "u2", "a3", "a4", "u3"]);
+    expect(pruned.some((m) => m.id === "a2")).toBe(true);
+  });
+
+  it("keeps the original batch after leftover sentences are evaluated", () => {
+    const messages = [
+      textMessage("u1", "user", "5 Sätze bitte"),
+      toolMessage("a1", "sample_vocabulary"),
+      textMessage("a2", "assistant", "1. **Satz A**\n2. **Satz B**\n3. **Satz C**"),
+      textMessage("u2", "user", "1. A"),
+      toolMessage("a3", "record_practice_evaluation"),
+      textMessage("a4", "assistant", "1. **Satz B**\n2. **Satz C**"),
+      textMessage("u3", "user", "1. B\n2. C"),
+      toolMessage("a5", "record_practice_evaluation"),
+      textMessage("a6", "assistant", "Gut."),
+      textMessage("u4", "user", "warum Satz B?"),
+    ];
+
+    const pruned = prunePracticeContext(messages);
+    expect(pruned.map((m) => m.id)).toEqual([
+      "u1",
+      "a1",
+      "a2",
+      "u2",
+      "a3",
+      "a4",
+      "u3",
+      "a5",
+      "a6",
+      "u4",
+    ]);
+  });
+
+  it("drops leftover-round history when Weiter starts a new batch", () => {
+    const messages = [
+      textMessage("u1", "user", "5 Sätze bitte"),
+      toolMessage("a1", "sample_vocabulary"),
+      textMessage("a2", "assistant", "1. **Satz A**\n2. **Satz B**\n3. **Satz C**"),
+      textMessage("u2", "user", "1. A"),
+      toolMessage("a3", "record_practice_evaluation"),
+      textMessage("a4", "assistant", "1. **Satz B**\n2. **Satz C**"),
+      textMessage("u3", "user", "1. B\n2. C"),
+      toolMessage("a5", "record_practice_evaluation"),
+      textMessage("a6", "assistant", "Gut."),
+      textMessage(
+        "u4",
+        "user",
+        "Weiter (wieder 5 Sätze, Chinesisch → Deutsch: chinesische Sätze vorgeben)",
+      ),
+    ];
+
+    const pruned = prunePracticeContext(messages);
+    expect(pruned.map((m) => m.id)).toEqual(["u4"]);
+  });
+
+  it("drops the previous round when Weiter starts a new sentence", () => {
+    const messages = [
+      textMessage("u1", "user", "sentence"),
+      toolMessage("a1", "sample_vocabulary"),
+      textMessage("a2", "assistant", "**句**"),
+      textMessage("u2", "user", "translation"),
+      toolMessage("a3", "record_practice_evaluation"),
+      textMessage("a4", "assistant", "ok"),
+      textMessage(
+        "u3",
+        "user",
+        "Weiter (wieder 4 Sätze, Deutsch → Chinesisch: deutsche Sätze vorgeben)",
+      ),
+    ];
+
+    const pruned = prunePracticeContext(messages);
+    expect(pruned.map((m) => m.id)).toEqual(["u3"]);
+  });
+
+  it("drops history on Schnellstart even without a prior eval", () => {
+    const messages = [
+      textMessage("u0", "user", "hello"),
+      textMessage("a0", "assistant", "hi"),
+      textMessage(
+        "u1",
+        "user",
+        "Starte Übersetzung: 5 Sätze Chinesisch → Deutsch (Erkennungsmodus: gib mir 5 chinesische Sätze zum Übersetzen ins Deutsche) mit Anki-Vokabeln",
+      ),
+    ];
+
+    const pruned = prunePracticeContext(messages);
+    expect(pruned.map((m) => m.id)).toEqual(["u1"]);
   });
 
   it("recognizes static tool-* part types", () => {

@@ -74,53 +74,132 @@ function extractGrammarHintsFromText(text: string): string[] {
   return hints;
 }
 
-function getLastUserMessageText(messages: readonly GenericMessage[]): string {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const msg = messages[i];
-    if (!msg || msg.role !== "user" || !Array.isArray(msg.parts)) continue;
-
-    const chunks: string[] = [];
-    for (const part of msg.parts) {
-      if (part.type === "text" && typeof part.text === "string") {
-        chunks.push(part.text);
-      }
+function getMessageText(message: GenericMessage): string {
+  if (!Array.isArray(message.parts)) return "";
+  const chunks: string[] = [];
+  for (const part of message.parts) {
+    if (part.type === "text" && typeof part.text === "string") {
+      chunks.push(part.text);
     }
-    if (chunks.length > 0) return chunks.join("\n");
   }
-  return "";
+  return chunks.join("\n");
 }
 
-/** Explicit direction cues in the latest user message (Weiter, Schnellstart, Richtungswechsel). */
+/** Explicit direction cues in user text (Weiter, Schnellstart, Richtungswechsel). */
 export function inferPracticeDirectionFromUserText(text: string): PracticeDirection | null {
   const normalized = text.replace(/\s+/g, " ").trim();
   if (!normalized) return null;
 
   if (
-    /Deutsch\s*(?:→|->)\s*Chinesisch|Produktionsmodus|zum Übersetzen ins Chinesische/i.test(
+    /Deutsch\s*(?:→|->|nach|zu|ins|auf)\s*Chinesisch|Produktionsmodus|zum Übersetzen ins Chinesische|ins Chinesische übersetzen|(?:von\s+)?Deutsch\s+nach\s+Chinesisch/i.test(
       normalized,
     )
   ) {
     return "production";
   }
   if (
-    /Chinesisch\s*(?:→|->)\s*Deutsch|Erkennungsmodus|zum Übersetzen ins Deutsche/i.test(normalized)
+    /Chinesisch\s*(?:→|->|nach|zu|ins|auf)\s*Deutsch|Erkennungsmodus|zum Übersetzen ins Deutsche|ins Deutsche übersetzen|(?:von\s+)?Chinesisch\s+nach\s+Deutsch/i.test(
+      normalized,
+    )
   ) {
     return "recognition";
   }
   return null;
 }
 
+/** Continue prompt used by the Weiter button / sticky direction baking. */
+export function buildContinuePrompt(
+  batchCount: number,
+  direction: PracticeDirection | null,
+): string {
+  const batchSuffix = batchCount > 1 ? ` (wieder ${batchCount} Sätze)` : "";
+
+  if (direction === "production") {
+    return batchCount > 1
+      ? `Weiter (wieder ${batchCount} Sätze, Deutsch → Chinesisch: deutsche Sätze vorgeben)`
+      : "Weiter (Deutsch → Chinesisch: deutsche Sätze vorgeben)";
+  }
+  if (direction === "recognition") {
+    return batchCount > 1
+      ? `Weiter (wieder ${batchCount} Sätze, Chinesisch → Deutsch: chinesische Sätze vorgeben)`
+      : "Weiter (Chinesisch → Deutsch: chinesische Sätze vorgeben)";
+  }
+  return batchCount > 1 ? `Weiter (wieder ${batchCount} Sätze)` : "Weiter";
+}
+
+/**
+ * Last explicit direction cue anywhere in the UI thread (newest user message wins).
+ * Eval `mode` and Chinese characters are intentionally ignored.
+ */
+export function findLastExplicitPracticeDirection(
+  messages: readonly GenericMessage[] = [],
+): PracticeDirection | null {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (!msg || msg.role !== "user") continue;
+    const fromText = inferPracticeDirectionFromUserText(getMessageText(msg));
+    if (fromText) return fromText;
+  }
+  return null;
+}
+
 /**
  * Practice direction for the model, derived from the full UI thread (before context pruning).
- * User text overrides thread inference so "Weiter (Deutsch → Chinesisch …)" wins over a
- * mistaken Chinese-only practice round in history.
+ * Only explicit user cues count — never eval mode or Chinese in the assistant reply.
  */
 export function resolvePracticeDirectionForModel(
   messages: readonly GenericMessage[] = [],
 ): PracticeDirection | null {
-  const fromUser = inferPracticeDirectionFromUserText(getLastUserMessageText(messages));
-  if (fromUser) return fromUser;
-  return detectPracticeState(messages).direction;
+  return findLastExplicitPracticeDirection(messages);
+}
+
+/** True when the latest user message asks for a new practice round (Weiter / Start). */
+export function isNewPracticeRoundRequest(text: string): boolean {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  if (!normalized) return false;
+
+  if (inferPracticeDirectionFromUserText(normalized)) return true;
+  if (/^Weiter\b/i.test(normalized)) return true;
+  if (/^Starte\s+Übersetzung\b/i.test(normalized)) return true;
+  if (/^Nochmal\s+mit\s+gleicher\s+Grammatik\b/i.test(normalized)) return true;
+  if (/\bnächster\s+Satz\b/i.test(normalized)) return true;
+  if (/\bnoch\s+einen\b/i.test(normalized)) return true;
+  return false;
+}
+
+const NUMBERED_PRACTICE_LINE = /^\s*\d+\.\s+\S/;
+
+function countPracticeSentencesInText(text: string): number {
+  const numbered = text.split("\n").filter((line) => NUMBERED_PRACTICE_LINE.test(line)).length;
+  if (numbered >= 2) return numbered;
+  const hints = extractGrammarHintsFromText(text).length;
+  return Math.max(numbered, hints);
+}
+
+/**
+ * True when the latest thread message is an unanswered multi-sentence practice task.
+ * Used to auto-number Shift+Enter replies for easier evaluation pairing.
+ */
+export function hasOpenMultiSentencePractice(messages: readonly GenericMessage[] = []): boolean {
+  if (messages.length === 0) return false;
+
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== "assistant" || !Array.isArray(last.parts)) return false;
+
+  for (const part of last.parts) {
+    const tool = getToolCallInfo(part);
+    if (tool && tool.toolName === "record_practice_evaluation") return false;
+  }
+
+  const chunks: string[] = [];
+  for (const part of last.parts) {
+    if (part.type === "text" && typeof part.text === "string") {
+      chunks.push(part.text);
+    }
+  }
+  if (chunks.length === 0) return false;
+
+  return countPracticeSentencesInText(chunks.join("\n")) >= 2;
 }
 
 export function detectPracticeState(messages: readonly GenericMessage[] = []): PracticeState {
@@ -155,14 +234,7 @@ export function detectPracticeState(messages: readonly GenericMessage[] = []): P
 
   const hasEvaluatedRound = evalCalls.length > 0;
   let batchCount = hasEvaluatedRound ? Math.min(5, Math.max(1, evalCalls.length)) : 5;
-  let direction: PracticeDirection | null = null;
-
-  if (hasEvaluatedRound) {
-    const lastMode = evalCalls[evalCalls.length - 1]?.mode;
-    if (lastMode === "production" || lastMode === "recognition") {
-      direction = lastMode;
-    }
-  }
+  const direction = findLastExplicitPracticeDirection(messages);
 
   // 2. Find the grammar hint and practice cues from the practice round
   let grammarHint: string | null = null;
@@ -174,28 +246,38 @@ export function detectPracticeState(messages: readonly GenericMessage[] = []): P
     if (!msg || msg.role !== "assistant" || !Array.isArray(msg.parts)) continue;
 
     const hintsInMsg: string[] = [];
-    let msgHasChinese = false;
     let hasSamplingTools = false;
+    let hasEvalTool = false;
 
     for (const part of msg.parts) {
       if (part.type === "text" && typeof part.text === "string") {
         hintsInMsg.push(...extractGrammarHintsFromText(part.text));
-        if (CHINESE_CHAR_REGEX.test(part.text)) {
-          msgHasChinese = true;
-        }
       }
       const tool = getToolCallInfo(part);
+      if (!tool) continue;
+      if (tool.toolName === "record_practice_evaluation") {
+        hasEvalTool = true;
+        continue;
+      }
       if (
-        tool &&
-        (tool.toolName === "sample_vocabulary" ||
-          tool.toolName === "sample_sentence_frame" ||
-          tool.toolName === "sample_focus_structure")
+        tool.toolName === "sample_vocabulary" ||
+        tool.toolName === "sample_sentence_frame" ||
+        tool.toolName === "sample_focus_structure"
       ) {
         hasSamplingTools = true;
       }
     }
 
-    const hasPracticeSentenceText = hintsInMsg.length > 0 || msgHasChinese;
+    // Skip evaluation/feedback messages — Chinese in corrections must not
+    // replace the practice prompt when collecting grammar hints.
+    if (hasEvalTool) continue;
+
+    const text = getMessageText(msg);
+    // Chinese chars mark a practice prompt for session detection only — never direction.
+    const hasPracticeSentenceText =
+      hintsInMsg.length > 0 ||
+      countPracticeSentencesInText(text) >= 1 ||
+      CHINESE_CHAR_REGEX.test(text);
 
     if (hasPracticeSentenceText || hasSamplingTools) {
       foundPracticeMessage = true;
@@ -205,10 +287,6 @@ export function detectPracticeState(messages: readonly GenericMessage[] = []): P
           batchCount = Math.min(5, hintsInMsg.length);
         }
       }
-
-      if (!direction && hasPracticeSentenceText) {
-        direction = msgHasChinese ? "recognition" : "production";
-      }
       break;
     }
   }
@@ -216,22 +294,8 @@ export function detectPracticeState(messages: readonly GenericMessage[] = []): P
   const hasPracticeSession = hasEvaluatedRound || foundPracticeMessage;
 
   // 3. Build Continue prompt
-  let continuePrompt: string;
+  const continuePrompt = buildContinuePrompt(batchCount, direction);
   const batchSuffix = batchCount > 1 ? ` (wieder ${batchCount} Sätze)` : "";
-
-  if (direction === "production") {
-    continuePrompt =
-      batchCount > 1
-        ? `Weiter (wieder ${batchCount} Sätze, Deutsch → Chinesisch: deutsche Sätze vorgeben)`
-        : "Weiter (Deutsch → Chinesisch: deutsche Sätze vorgeben)";
-  } else if (direction === "recognition") {
-    continuePrompt =
-      batchCount > 1
-        ? `Weiter (wieder ${batchCount} Sätze, Chinesisch → Deutsch: chinesische Sätze vorgeben)`
-        : "Weiter (Chinesisch → Deutsch: chinesische Sätze vorgeben)";
-  } else {
-    continuePrompt = batchCount > 1 ? `Weiter (wieder ${batchCount} Sätze)` : "Weiter";
-  }
 
   // 4. Build Repeat Grammar prompt
   let repeatGrammarPrompt: string | null = null;

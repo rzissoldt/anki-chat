@@ -41,10 +41,7 @@ describe("applyLessonTools", () => {
       { max_hsk_level: 3, count: 2, ids: [4, 8] },
       undefined,
     );
-    expect(focus.execute).toHaveBeenCalledWith(
-      { max_hsk_level: 3, count: 1, ids: [9] },
-      undefined,
-    );
+    expect(focus.execute).toHaveBeenCalledWith({ max_hsk_level: 3, count: 1, ids: [9] }, undefined);
     expect(next.sample_vocabulary).toBe(vocab);
   });
 

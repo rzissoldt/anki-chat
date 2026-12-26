@@ -4,18 +4,19 @@ import { join } from "node:path";
 const systemPromptPath = join(process.cwd(), "Systemprompt.md");
 const lessonPromptPath = join(process.cwd(), "Systemprompt.lesson.md");
 
-export const systemPrompt = readFileSync(systemPromptPath, "utf8").trim();
-
-if (!systemPrompt) {
-  throw new Error(`System prompt is empty: ${systemPromptPath}`);
+function readPrompt(path: string): string {
+  const text = readFileSync(path, "utf8").trim();
+  if (!text) {
+    throw new Error(`System prompt is empty: ${path}`);
+  }
+  return text;
 }
 
-export const lessonSystemPrompt = readFileSync(lessonPromptPath, "utf8").trim();
-
-if (!lessonSystemPrompt) {
-  throw new Error(`Lesson system prompt is empty: ${lessonPromptPath}`);
-}
+// Fail fast if the files are missing or empty when the module loads.
+readPrompt(systemPromptPath);
+readPrompt(lessonPromptPath);
 
 export function buildSystemPrompt(lesson: boolean): string {
-  return lesson ? `${systemPrompt}\n\n${lessonSystemPrompt}` : systemPrompt;
+  const systemPrompt = readPrompt(systemPromptPath);
+  return lesson ? `${systemPrompt}\n\n${readPrompt(lessonPromptPath)}` : systemPrompt;
 }

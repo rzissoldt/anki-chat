@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   addThinkingConfig,
+  addTopK,
   createVllmModel,
   shouldInjectThinkingKwargs,
 } from "@/lib/ai/vllm";
@@ -62,6 +63,16 @@ describe("addThinkingConfig", () => {
         enable_thinking: true,
       },
     });
+  });
+});
+
+describe("addTopK", () => {
+  it("injects top_k when missing", () => {
+    expect(addTopK({ temperature: 0.7 }, 20)).toEqual({ temperature: 0.7, top_k: 20 });
+  });
+
+  it("does not overwrite an existing top_k", () => {
+    expect(addTopK({ top_k: 5 }, 20)).toEqual({ top_k: 5 });
   });
 });
 

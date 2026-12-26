@@ -39,7 +39,10 @@ vi.mock("@/lib/config", () => ({
   }),
 }));
 
-vi.mock("@/lib/ai/vllm", () => ({ createVllmModel }));
+vi.mock("@/lib/ai/vllm", () => ({
+  createVllmModel,
+  shouldInjectThinkingKwargs: () => true,
+}));
 vi.mock("@/lib/mcp/client", () => ({ connectMcp }));
 vi.mock("ai", () => ({
   convertToModelMessages,
@@ -92,10 +95,15 @@ describe("POST /api/chat", () => {
     ]);
     expect(messages[0]?.parts).toEqual([{ type: "text", text: "Use the vocabulary tool" }]);
     expect(stepCountIs).toHaveBeenCalledWith(10);
+    expect(createVllmModel).toHaveBeenCalledWith(expect.anything(), { topK: 20 });
     expect(streamText).toHaveBeenCalledWith(
       expect.objectContaining({
         system: expect.stringContaining("Du bist ein Chinesischlehrer für Übersetzungsübungen"),
         tools: expect.objectContaining({ lookup_word: expect.anything() }),
+        toolChoice: "auto",
+        temperature: 0.7,
+        topP: 0.8,
+        presencePenalty: 1.5,
         stopWhen: { steps: 10 },
         abortSignal: request.signal,
       }),
@@ -313,7 +321,7 @@ describe("POST /api/chat", () => {
     ]);
   });
 
-  it("prepends practice-mode from full thread history before pruning", async () => {
+  it("prepends practice-mode from sticky user cues and drops prior round on Weiter", async () => {
     const messages = [
       {
         id: "u0",
@@ -329,7 +337,7 @@ describe("POST /api/chat", () => {
             toolName: "record_practice_evaluation",
             toolCallId: "e1",
             state: "output-available",
-            input: { mode: "production" },
+            input: { mode: "recognition" },
             output: {},
           },
         ],
@@ -360,19 +368,34 @@ describe("POST /api/chat", () => {
     const response = await POST(request);
     expect(response.status).toBe(200);
 
-    const modelMessages = vi.mocked(convertToModelMessages).mock.calls.at(0)?.at(0) as
-      | Array<{ parts?: Array<{ text?: string }> }>
-      | undefined;
-    const lastUserParts = modelMessages?.at(-1)?.parts?.map((p) => p.text);
-    expect(lastUserParts).toContain("practice-mode: production");
+    expect(convertToModelMessages).toHaveBeenCalledWith([
+      {
+        ...messages[3],
+        parts: [
+          { type: "text", text: "simplified" },
+          { type: "text", text: "hsk-max: 3" },
+          { type: "text", text: "grammar-tips: on" },
+          { type: "text", text: "practice-mode: production" },
+          {
+            type: "text",
+            text: "Weiter (wieder 4 Sätze, Deutsch → Chinesisch: deutsche Sätze vorgeben)",
+          },
+        ],
+      },
+    ]);
   });
 
   it("prunes prior practice rounds for the model but keeps full UI originalMessages", async () => {
     const messages = [
       {
-        id: "u1",
+        id: "u0",
         role: "user",
-        parts: [{ type: "text", text: "first" }],
+        parts: [
+          {
+            type: "text",
+            text: "Starte Übersetzung: 5 Sätze Chinesisch → Deutsch (Erkennungsmodus: gib mir 5 chinesische Sätze zum Übersetzen ins Deutsche) mit Anki-Vokabeln",
+          },
+        ],
       },
       {
         id: "a1",
@@ -452,6 +475,8 @@ describe("POST /api/chat", () => {
     const response = await POST(request);
     expect(response.status).toBe(200);
 
+    // "next" is not a Weiter cue, so pruning starts at the user message that
+    // opened the new sampling cluster (u3). Sticky Start still sets recognition.
     expect(convertToModelMessages).toHaveBeenCalledWith([
       messages[5],
       messages[6],

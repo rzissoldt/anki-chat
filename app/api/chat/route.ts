@@ -1,5 +1,7 @@
 import { getServerConfig } from "@/lib/config";
-import { createVllmModel } from "@/lib/ai/vllm";
+import { getQwenChatSampling } from "@/lib/ai/sampling";
+import { createVllmModel, shouldInjectThinkingKwargs } from "@/lib/ai/vllm";
+import { pinEvaluationMode, prepareChatTools } from "@/lib/mcp/prepare-tools";
 import {
   hasPracticeSamplingCall,
   prunePracticeContext,
@@ -165,9 +167,16 @@ export async function POST(req: Request) {
 
   try {
     const config = getServerConfig();
-    const model = createVllmModel(config);
+    const sampling = shouldInjectThinkingKwargs(config.chat.baseUrl)
+      ? getQwenChatSampling(Boolean(config.chat.enableThinking))
+      : null;
+    const model = createVllmModel(config, sampling ? { topK: sampling.topK } : undefined);
     mcp = await connectMcp(config, req.signal);
-    const tools = applyLessonTools((mcp?.tools ?? {}) as ToolSet, lesson) as ToolSet;
+    const practiceMode = resolvePracticeDirectionForModel(body.messages);
+    const tools = pinEvaluationMode(
+      prepareChatTools(applyLessonTools((mcp?.tools ?? {}) as ToolSet, lesson)),
+      practiceMode,
+    ) as ToolSet;
 
     let closed = false;
     const closeMcp = async () => {
@@ -177,8 +186,6 @@ export async function POST(req: Request) {
         console.error("Failed to close MCP client:", error);
       });
     };
-
-    const practiceMode = resolvePracticeDirectionForModel(body.messages);
 
     const result = streamText({
       model,
@@ -194,6 +201,14 @@ export async function POST(req: Request) {
         ),
       ),
       tools,
+      toolChoice: "auto",
+      ...(sampling
+        ? {
+            temperature: sampling.temperature,
+            topP: sampling.topP,
+            presencePenalty: sampling.presencePenalty,
+          }
+        : {}),
       stopWhen: stepCountIs(config.chat.maxSteps),
       prepareStep({ steps, initialMessages, responseMessages }) {
         if (!hasPracticeSamplingCall(steps)) return undefined;

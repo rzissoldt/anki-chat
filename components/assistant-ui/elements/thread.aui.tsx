@@ -4,14 +4,14 @@ import { ContextUsageIndicator } from "@/components/assistant-ui/elements/contex
 import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
+import { NumberedComposerField } from "@/components/assistant-ui/elements/numbered-composer-field";
 import { PracticeQuickActions } from "@/components/assistant-ui/elements/practice-quick-actions";
-import { SentenceLengthSlider } from "@/components/lessons/sentence-length-slider";
 import { Button } from "@/components/ui/button";
+import { hasOpenMultiSentencePractice } from "@/lib/chat/practice-state";
 import { useGlossStore } from "@/lib/dictionary/gloss-store";
 import { detectGlossLanguage, glossLanguageFromNavigator } from "@/lib/dictionary/language";
 import type { ChineseScript } from "@/lib/dictionary/script-convert";
 import { formatHskLevel, HSK_LEVELS, type HskLevel } from "@/lib/hsk-level";
-import type { SentenceLength } from "@/lib/lessons/types";
 import type { ApiDictationAdapter } from "@/lib/stt/dictation-adapter";
 import { useSttAutoSend } from "@/lib/stt/preferences";
 import { cn } from "@/lib/utils";
@@ -56,8 +56,6 @@ export type ThreadProps = {
   dictationAdapter?: ApiDictationAdapter;
   hideComposerOptions?: boolean;
   isLesson?: boolean;
-  sentenceLength?: SentenceLength;
-  onSentenceLengthChange?: (value: SentenceLength) => void;
 };
 
 // Startup exposes a loading placeholder thread; treat it as a new chat so
@@ -111,8 +109,6 @@ export const Thread: FC<ThreadProps> = ({
   dictationAdapter,
   hideComposerOptions = false,
   isLesson = false,
-  sentenceLength,
-  onSentenceLengthChange,
 }) => {
   const isEmpty = useAuiState(isNewChatView);
 
@@ -178,8 +174,6 @@ export const Thread: FC<ThreadProps> = ({
               onShowGrammarTipsChange={onShowGrammarTipsChange}
               dictationAdapter={dictationAdapter}
               hideComposerOptions={hideComposerOptions}
-              sentenceLength={sentenceLength}
-              onSentenceLengthChange={onSentenceLengthChange}
             />
           </ThreadPrimitive.ViewportFooter>
         </div>
@@ -253,8 +247,6 @@ const Composer: FC<{
   onShowGrammarTipsChange: (show: boolean) => void;
   dictationAdapter?: ApiDictationAdapter;
   hideComposerOptions: boolean;
-  sentenceLength?: SentenceLength;
-  onSentenceLengthChange?: (value: SentenceLength) => void;
 }> = ({
   enableStt,
   maxContext,
@@ -268,13 +260,13 @@ const Composer: FC<{
   onShowGrammarTipsChange,
   dictationAdapter,
   hideComposerOptions,
-  sentenceLength,
-  onSentenceLengthChange,
 }) => {
   const { send, canSend } = unstable_useComposerInput();
   const [audioError, setAudioError] = useState<string | null>(null);
   const [autoSendAfterVoice, setAutoSendAfterVoice] = useSttAutoSend();
   const isRunning = useAuiState((s) => s.thread.isRunning);
+  const messages = useAuiState((s) => s.thread.messages);
+  const numberPracticeReplies = hasOpenMultiSentencePractice(messages);
   const completedTranscriptions = useSyncExternalStore(
     dictationAdapter?.subscribe ?? (() => () => {}),
     () => dictationAdapter?.getState().completedTranscriptions ?? 0,
@@ -305,13 +297,7 @@ const Composer: FC<{
         className="border-border/60 focus-within:border-border dark:border-muted-foreground/15 dark:focus-within:border-muted-foreground/30 flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border bg-(--composer-bg) p-(--composer-padding) transition-[border-color]"
       >
         <PracticeQuickActions />
-        <ComposerPrimitive.Input
-          placeholder="Message..."
-          className="aui-composer-input placeholder:text-muted-foreground/60 max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none"
-          rows={1}
-          autoFocus
-          aria-label="Message input"
-        />
+        <NumberedComposerField enabled={numberPracticeReplies} />
         <ComposerAction
           enableStt={enableStt}
           disabled={isRunning}
@@ -329,8 +315,6 @@ const Composer: FC<{
           onAutoSendAfterVoiceChange={setAutoSendAfterVoice}
           onAudioError={handleAudioError}
           hideComposerOptions={hideComposerOptions}
-          sentenceLength={sentenceLength}
-          onSentenceLengthChange={onSentenceLengthChange}
         />
       </div>
       {audioError ? (
@@ -359,8 +343,6 @@ const ComposerAction: FC<{
   onAutoSendAfterVoiceChange: (enabled: boolean) => void;
   onAudioError: (message: string | null) => void;
   hideComposerOptions: boolean;
-  sentenceLength?: SentenceLength;
-  onSentenceLengthChange?: (value: SentenceLength) => void;
 }> = ({
   enableStt,
   disabled,
@@ -378,22 +360,11 @@ const ComposerAction: FC<{
   onAutoSendAfterVoiceChange,
   onAudioError,
   hideComposerOptions,
-  sentenceLength,
-  onSentenceLengthChange,
 }) => {
   return (
     <div className="aui-composer-action-wrapper relative flex items-center justify-between">
       <div className="flex min-h-8 flex-wrap items-center gap-3">
-        {hideComposerOptions ? (
-          sentenceLength && onSentenceLengthChange ? (
-            <SentenceLengthSlider
-              value={sentenceLength}
-              onChange={onSentenceLengthChange}
-              disabled={disabled}
-              compact
-            />
-          ) : null
-        ) : (
+        {hideComposerOptions ? null : (
           <div className="contents">
             <fieldset
               className="border-border/60 text-muted-foreground flex items-center rounded-md border p-0.5 text-sm disabled:opacity-50"

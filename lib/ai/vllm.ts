@@ -35,6 +35,12 @@ export function addThinkingConfig(
   };
 }
 
+/** Qwen4 recipes set `top_k`; the OpenAI-compatible adapter drops the AI SDK `topK` field. */
+export function addTopK(body: Record<string, unknown>, topK: number): Record<string, unknown> {
+  if (body.top_k != null) return body;
+  return { ...body, top_k: topK };
+}
+
 export type CreateVllmModelOptions = {
   /** Override chat.enableThinking (gloss / structured-output calls should force false). */
   enableThinking?: boolean;
@@ -43,6 +49,11 @@ export type CreateVllmModelOptions = {
    * Defaults to true; required for reliable contextual glosses on vLLM.
    */
   supportsStructuredOutputs?: boolean;
+  /**
+   * Inject `top_k` for Qwen4 sampling. Chat should pass 20; gloss/JSON
+   * calls leave the server default.
+   */
+  topK?: number;
 };
 
 export function createVllmModel(config: ServerConfig, options?: CreateVllmModelOptions) {
@@ -63,7 +74,9 @@ export function createVllmModel(config: ServerConfig, options?: CreateVllmModelO
     supportsStructuredOutputs: options?.supportsStructuredOutputs ?? true,
     transformRequestBody(body) {
       if (!shouldInjectThinkingKwargs(config.chat.baseUrl)) return body;
-      return addThinkingConfig(body, enableThinking);
+      let next = addThinkingConfig(body, enableThinking);
+      if (options?.topK != null) next = addTopK(next, options.topK);
+      return next;
     },
   });
 

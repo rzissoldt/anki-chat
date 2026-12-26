@@ -16,9 +16,12 @@ import type { GrammarStructure, StructureFamily, StructureRole } from "@/lib/gra
 import type { ChineseScript } from "@/lib/dictionary/script-convert";
 import { type HskLevel } from "@/lib/hsk-level";
 import {
-  defaultFamiliesForRole,
+  bulkSelectionForHskMax,
   defaultLessonTitle,
+  familiesForRole,
+  isCustomStructureSelection,
   levelsUpToMax,
+  structuresWithinHskMax,
   withResolvedSelection,
 } from "@/lib/lessons/selection";
 import { DEFAULT_LESSON_CONFIG, type LessonConfig } from "@/lib/lessons/types";
@@ -46,18 +49,25 @@ export function LessonDialog({
   const [structures, setStructures] = useState<GrammarStructure[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   useEffect(() => {
     if (!open) return;
-    setConfig(initialConfig ?? DEFAULT_LESSON_CONFIG);
+    const nextConfig = initialConfig ?? DEFAULT_LESSON_CONFIG;
+    setConfig(nextConfig);
     setTitle(initialTitle ?? "");
     setError(null);
+    setAdvancedOpen(false);
 
     const controller = new AbortController();
     setLoading(true);
     void fetchGrammarStructures({}, controller.signal)
       .then((response) => {
-        setStructures(response.structures ?? []);
+        const loaded = response.structures ?? [];
+        setStructures(loaded);
+        if (isCustomStructureSelection(nextConfig, loaded)) {
+          setAdvancedOpen(true);
+        }
       })
       .catch((caught: unknown) => {
         if (controller.signal.aborted) return;
@@ -81,10 +91,27 @@ export function LessonDialog({
   const generatedTitle = defaultLessonTitle(resolved, resolved.selectedStructureIds.length);
 
   const handleMaxHskChange = (max: HskLevel | null) => {
-    setConfig((current) => ({
-      ...current,
-      enabledHskLevels: max === null ? [] : levelsUpToMax(max),
-    }));
+    setConfig((current) => {
+      if (max === null) {
+        return {
+          ...current,
+          enabledHskLevels: [],
+          enabledRoles: [],
+          enabledFamilies: [],
+          excludedStructureIds: [],
+        };
+      }
+      if (!advancedOpen) {
+        return {
+          ...current,
+          ...bulkSelectionForHskMax(structures, max),
+        };
+      }
+      return {
+        ...current,
+        enabledHskLevels: levelsUpToMax(max),
+      };
+    });
   };
 
   const handleToggleRole = (role: StructureRole, enabled: boolean) => {
@@ -93,15 +120,19 @@ export function LessonDialog({
         ? [...new Set([...current.enabledRoles, role])]
         : current.enabledRoles.filter((item) => item !== role);
 
+      const scoped = structuresWithinHskMax(structures, current.enabledHskLevels);
       let enabledFamilies = [...current.enabledFamilies];
+      let excludedStructureIds = [...current.excludedStructureIds];
+
       if (enabled) {
-        const defaults = defaultFamiliesForRole(structures, role);
-        enabledFamilies = [...new Set([...enabledFamilies, ...defaults])];
+        const roleFamilies = familiesForRole(scoped, role);
+        enabledFamilies = [...new Set([...enabledFamilies, ...roleFamilies])];
+        const roleIds = new Set(scoped.filter((s) => s.role === role).map((s) => s.id));
+        excludedStructureIds = excludedStructureIds.filter((id) => !roleIds.has(id));
       } else {
         const roleFamilies = new Set(
           structures.filter((s) => s.role === role && s.family).map((s) => s.family!),
         );
-        // Keep families still needed by the other role
         const otherRole = role === "core" ? "focus" : "core";
         const keepFromOther = new Set(
           structures
@@ -113,29 +144,96 @@ export function LessonDialog({
         );
       }
 
-      return { ...current, enabledRoles, enabledFamilies };
+      return { ...current, enabledRoles, enabledFamilies, excludedStructureIds };
     });
   };
 
-  const handleToggleFamily = (family: StructureFamily, enabled: boolean) => {
+  const handleToggleFamily = (role: StructureRole, family: StructureFamily, enabled: boolean) => {
     setConfig((current) => {
+      const roleWasEnabled = current.enabledRoles.includes(role);
       const enabledFamilies = enabled
         ? [...new Set([...current.enabledFamilies, family])]
         : current.enabledFamilies.filter((item) => item !== family);
-      const familyIds = new Set(structures.filter((s) => s.family === family).map((s) => s.id));
-      const excludedStructureIds = enabled
-        ? current.excludedStructureIds.filter((id) => !familyIds.has(id))
-        : current.excludedStructureIds;
-      return { ...current, enabledFamilies, excludedStructureIds };
+      const enabledRoles = enabled
+        ? [...new Set([...current.enabledRoles, role])]
+        : current.enabledRoles;
+
+      const scoped = structuresWithinHskMax(structures, current.enabledHskLevels);
+      const familyIds = new Set(
+        scoped.filter((s) => s.role === role && s.family === family).map((s) => s.id),
+      );
+      const excluded = new Set(current.excludedStructureIds);
+      if (enabled) {
+        for (const familyId of familyIds) excluded.delete(familyId);
+        // Shared family names across roles: newly enabling a role via one family
+        // must not auto-select other families already kept for the other role.
+        if (!roleWasEnabled) {
+          for (const structure of scoped) {
+            if (structure.role !== role) continue;
+            if (structure.family === family) continue;
+            excluded.add(structure.id);
+          }
+        }
+      }
+      return {
+        ...current,
+        enabledRoles,
+        enabledFamilies,
+        excludedStructureIds: [...excluded],
+      };
     });
   };
 
   const handleToggleStructure = (id: number, selected: boolean) => {
     setConfig((current) => {
+      const structure = structures.find((item) => item.id === id);
+      if (!structure || !structure.role || !structure.family) {
+        const excluded = new Set(current.excludedStructureIds);
+        if (selected) excluded.delete(id);
+        else excluded.add(id);
+        return { ...current, excludedStructureIds: [...excluded] };
+      }
+
+      if (!selected) {
+        const excluded = new Set(current.excludedStructureIds);
+        excluded.add(id);
+        return { ...current, excludedStructureIds: [...excluded] };
+      }
+
+      const roleWasEnabled = current.enabledRoles.includes(structure.role);
+      const familyWasEnabled = roleWasEnabled && current.enabledFamilies.includes(structure.family);
+      const enabledRoles = [...new Set([...current.enabledRoles, structure.role])];
+      const enabledFamilies = [...new Set([...current.enabledFamilies, structure.family])];
+      const scoped = structuresWithinHskMax(structures, current.enabledHskLevels);
       const excluded = new Set(current.excludedStructureIds);
-      if (selected) excluded.delete(id);
-      else excluded.add(id);
-      return { ...current, excludedStructureIds: [...excluded] };
+
+      if (!roleWasEnabled) {
+        // Newly enabling a role via a leaf: only this structure under the role.
+        for (const item of scoped) {
+          if (item.role !== structure.role) continue;
+          if (item.id === id) excluded.delete(item.id);
+          else excluded.add(item.id);
+        }
+      } else if (!familyWasEnabled) {
+        // Family newly enabled via a leaf: start with only this leaf in the family.
+        for (const sibling of scoped) {
+          if (sibling.role !== structure.role || sibling.family !== structure.family) {
+            continue;
+          }
+          if (sibling.id === id) excluded.delete(sibling.id);
+          else excluded.add(sibling.id);
+        }
+      } else {
+        // Family already active: add this leaf without deselecting siblings.
+        excluded.delete(id);
+      }
+
+      return {
+        ...current,
+        enabledRoles,
+        enabledFamilies,
+        excludedStructureIds: [...excluded],
+      };
     });
   };
 
@@ -154,7 +252,8 @@ export function LessonDialog({
         <DialogHeader>
           <DialogTitle>{mode === "create" ? "New Lesson" : "Lesson bearbeiten"}</DialogTitle>
           <DialogDescription>
-            Wähle Grundstrukturen und/oder Fokusstrukturen für diese Lesson. HSK begrenzt den Pool.
+            Wähle ein HSK-Maximum. Unter Erweiterte Optionen kannst du Grammatikstrukturen feiner
+            einschränken.
           </DialogDescription>
         </DialogHeader>
 
@@ -248,6 +347,9 @@ export function LessonDialog({
               enabledRoles={config.enabledRoles}
               enabledFamilies={config.enabledFamilies}
               excludedStructureIds={config.excludedStructureIds}
+              selectedCount={resolved.selectedStructureIds.length}
+              advancedOpen={advancedOpen}
+              onAdvancedOpenChange={setAdvancedOpen}
               onMaxHskChange={handleMaxHskChange}
               onToggleRole={handleToggleRole}
               onToggleFamily={handleToggleFamily}

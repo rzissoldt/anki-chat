@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { GrammarStructure } from "@/lib/grammar/types";
+import type { GrammarStructure, StructureFamily, StructureRole } from "@/lib/grammar/types";
+import type { HskLevel } from "@/lib/hsk-level";
 import {
+  bulkSelectionForHskMax,
   defaultLessonTitle,
+  familySelectionState,
+  isCustomStructureSelection,
   resolveSelectedStructureIds,
+  roleSelectionState,
   withResolvedSelection,
 } from "@/lib/lessons/selection";
 import { DEFAULT_LESSON_CONFIG } from "@/lib/lessons/types";
@@ -181,5 +186,149 @@ describe("defaultLessonTitle", () => {
         4,
       ),
     ).toBe("Grundstrukturen + Komplexe Strukturen · HSK 3 · 4 Strukturen");
+  });
+});
+
+describe("bulkSelectionForHskMax", () => {
+  it("selects both roles and all families up to HSK max with no exclusions", () => {
+    const bulk = bulkSelectionForHskMax(structures, 3);
+    expect(bulk.enabledHskLevels).toEqual([1, 2, 3]);
+    expect(bulk.enabledRoles).toEqual(["core", "focus"]);
+    expect(bulk.enabledFamilies.sort()).toEqual(["aspect", "ba", "shi_you"]);
+    expect(bulk.excludedStructureIds).toEqual([]);
+    expect(
+      resolveSelectedStructureIds(structures, {
+        useRoleSelection: true,
+        ...bulk,
+      }),
+    ).toEqual([1, 2, 3]);
+  });
+
+  it("includes families that are DEFAULT_OFF when bulk-selecting", () => {
+    const withFixed: GrammarStructure[] = [
+      ...structures,
+      {
+        id: 8,
+        hsk_level: 2,
+        band_label: "2",
+        pattern: "一…就…",
+        category: "固定格式",
+        subcategory: "",
+        detail: "一就",
+        role: "focus",
+        family: "fixed_pattern",
+      },
+    ];
+    const bulk = bulkSelectionForHskMax(withFixed, 3);
+    expect(bulk.enabledFamilies).toContain("fixed_pattern");
+    expect(
+      resolveSelectedStructureIds(withFixed, {
+        useRoleSelection: true,
+        ...bulk,
+      }),
+    ).toEqual([1, 2, 3, 8]);
+  });
+});
+
+describe("isCustomStructureSelection", () => {
+  it("is false for an exact bulk default", () => {
+    const bulk = bulkSelectionForHskMax(structures, 3);
+    expect(isCustomStructureSelection(bulk, structures)).toBe(false);
+  });
+
+  it("is true when exclusions or families diverge", () => {
+    const bulk = bulkSelectionForHskMax(structures, 3);
+    expect(isCustomStructureSelection({ ...bulk, excludedStructureIds: [2] }, structures)).toBe(
+      true,
+    );
+    expect(
+      isCustomStructureSelection(
+        { ...bulk, enabledFamilies: bulk.enabledFamilies.filter((f) => f !== "ba") },
+        structures,
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("familySelectionState / roleSelectionState", () => {
+  it("reports all / none / partial for family parents", () => {
+    const base = {
+      enabledHskLevels: [1, 2, 3] as HskLevel[],
+      enabledRoles: ["core"] as StructureRole[],
+      enabledFamilies: ["shi_you", "aspect"] as StructureFamily[],
+      excludedStructureIds: [] as number[],
+    };
+    expect(familySelectionState(structures, "core", "shi_you", { ...base })).toBe("all");
+    expect(
+      familySelectionState(structures, "core", "shi_you", {
+        ...base,
+        excludedStructureIds: [1],
+      }),
+    ).toBe("none");
+    expect(
+      familySelectionState(structures, "core", "aspect", {
+        ...base,
+        excludedStructureIds: [],
+      }),
+    ).toBe("all");
+  });
+
+  it("reports partial when siblings are excluded within an enabled family", () => {
+    const multi: GrammarStructure[] = [
+      structures[0]!,
+      {
+        id: 11,
+        hsk_level: 1,
+        band_label: "1",
+        pattern: "有字句",
+        category: "句子的类型",
+        subcategory: "特殊句型",
+        detail: "有",
+        role: "core",
+        family: "shi_you",
+      },
+    ];
+    expect(
+      familySelectionState(multi, "core", "shi_you", {
+        enabledHskLevels: [1],
+        enabledRoles: ["core"],
+        enabledFamilies: ["shi_you"],
+        excludedStructureIds: [11],
+      }),
+    ).toBe("partial");
+    expect(
+      roleSelectionState(multi, "core", {
+        enabledHskLevels: [1],
+        enabledRoles: ["core"],
+        enabledFamilies: ["shi_you"],
+        excludedStructureIds: [11],
+      }),
+    ).toBe("partial");
+  });
+
+  it("leaf-only selection: family enabled with all siblings excluded", () => {
+    const multi: GrammarStructure[] = [
+      structures[0]!,
+      {
+        id: 11,
+        hsk_level: 1,
+        band_label: "1",
+        pattern: "有字句",
+        category: "句子的类型",
+        subcategory: "特殊句型",
+        detail: "有",
+        role: "core",
+        family: "shi_you",
+      },
+    ];
+    const config = {
+      useRoleSelection: true,
+      enabledHskLevels: [1] as HskLevel[],
+      enabledRoles: ["core"] as StructureRole[],
+      enabledFamilies: ["shi_you"] as StructureFamily[],
+      excludedStructureIds: [11],
+    };
+    expect(resolveSelectedStructureIds(multi, { ...config })).toEqual([1]);
+    expect(familySelectionState(multi, "core", "shi_you", config)).toBe("partial");
   });
 });

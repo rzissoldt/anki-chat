@@ -1,4 +1,5 @@
 import type { ModelMessage, UIMessage } from "ai";
+import { isNewPracticeRoundRequest } from "@/lib/chat/practice-state";
 
 const EVAL_TOOL = "record_practice_evaluation";
 export const PRACTICE_SAMPLING_TOOLS = new Set([
@@ -24,6 +25,23 @@ function messageHasTool(message: UIMessage, toolNames: ReadonlySet<string> | str
     if (toolName && names.has(toolName)) return true;
   }
   return false;
+}
+
+function getUserMessageText(message: UIMessage): string {
+  const chunks: string[] = [];
+  for (const part of message.parts) {
+    if (part.type === "text" && "text" in part && typeof part.text === "string") {
+      chunks.push(part.text);
+    }
+  }
+  return chunks.join("\n");
+}
+
+function findLastUserIndex(messages: UIMessage[]): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.role === "user") return index;
+  }
+  return -1;
 }
 
 function findPrecedingUserIndex(messages: UIMessage[], fromIndex: number): number {
@@ -55,11 +73,10 @@ function findRoundStartBeforeEval(messages: UIMessage[], evalIndex: number): num
     return findPrecedingUserIndex(messages, firstSamplingIndex);
   }
 
+  // Partial batch: leftover sentences were re-listed without sampling.
+  // A later eval of those leftovers is still the same round.
   if (previousEvalIndex >= 0) {
-    for (let index = previousEvalIndex + 1; index <= evalIndex; index += 1) {
-      if (messages[index]?.role === "user") return index;
-    }
-    return Math.min(previousEvalIndex + 1, evalIndex);
+    return findRoundStartBeforeEval(messages, previousEvalIndex);
   }
 
   return 0;
@@ -69,11 +86,21 @@ function findRoundStartBeforeEval(messages: UIMessage[], evalIndex: number): num
  * Dual-history prune: keep the UI thread intact, but send only the current
  * practice round to the model.
  *
- * - After `record_practice_evaluation`, keep that round (incl. follow-ups).
+ * - Weiter / Start: drop the previous round entirely (only the new request).
+ * - After `record_practice_evaluation`, keep that round (incl. leftover
+ *   re-lists and remaining-sentence translations).
  * - Once a new sampling sequence appears after the last eval, drop older rounds.
  */
 export function prunePracticeContext(messages: UIMessage[]): UIMessage[] {
   if (messages.length === 0) return messages;
+
+  const lastUserIndex = findLastUserIndex(messages);
+  if (lastUserIndex >= 0) {
+    const lastUser = messages[lastUserIndex]!;
+    if (isNewPracticeRoundRequest(getUserMessageText(lastUser))) {
+      return messages.slice(lastUserIndex);
+    }
+  }
 
   let lastEvalIndex = -1;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
