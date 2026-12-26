@@ -18,6 +18,9 @@ const baseConfig: ServerConfig = {
     timeoutMs: 15_000,
     enabled: false,
   },
+  stats: {
+    enabled: false,
+  },
   stt: {
     url: "http://localhost:8001/v1/audio/transcriptions",
     apiKey: "stt-key",
